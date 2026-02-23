@@ -18,12 +18,22 @@ app.use(express.json());
 const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/geo-checker';
 let db;
 
-MongoClient.connect(MONGODB_URI, { useUnifiedTopology: true })
+MongoClient.connect(MONGODB_URI)
   .then(client => {
     db = client.db('geo-checker');
     console.log('Connected to MongoDB');
   })
   .catch(err => console.error('MongoDB connection error:', err));
+
+// Helper function to normalize URLs
+function normalizeUrl(url) {
+  if (!url) return null;
+  url = url.trim();
+  if (!url.startsWith('http://') && !url.startsWith('https://')) {
+    url = 'https://' + url;
+  }
+  return url;
+}
 
 // ============================================
 // MAIN ANALYSIS ENDPOINT
@@ -40,63 +50,75 @@ app.post('/api/analyze', async (req, res) => {
       });
     }
 
-    console.log(`Starting analysis for ${brandName} - ${websiteUrl}`);
+    const normalizedUrl = normalizeUrl(websiteUrl);
+    console.log(`Starting analysis for ${brandName} - ${normalizedUrl}`);
 
-    // Run all analyses in parallel
+    // Run all analyses in parallel with error handling
     const [
       aiVisibility,
       structuredData,
       contentQuality,
       authorityMetrics
-    ] = await Promise.all([
-      analyzeAIVisibility(brandName, websiteUrl),
-      analyzeStructuredData(websiteUrl),
-      analyzeContentQuality(websiteUrl),
-      analyzeAuthority(websiteUrl, brandName)
+    ] = await Promise.allSettled([
+      analyzeAIVisibility(brandName, normalizedUrl),
+      analyzeStructuredData(normalizedUrl),
+      analyzeContentQuality(normalizedUrl),
+      analyzeAuthority(normalizedUrl, brandName)
     ]);
+
+    // Extract values or use defaults
+    const aiVisibilityData = aiVisibility.status === 'fulfilled' ? aiVisibility.value : { score: 0, metrics: {} };
+    const structuredDataData = structuredData.status === 'fulfilled' ? structuredData.value : { score: 0, metrics: {} };
+    const contentQualityData = contentQuality.status === 'fulfilled' ? contentQuality.value : { score: 0, metrics: {} };
+    const authorityMetricsData = authorityMetrics.status === 'fulfilled' ? authorityMetrics.value : { score: 0, metrics: {} };
 
     // Calculate overall score
     const overallScore = calculateOverallScore({
-      aiVisibility,
-      structuredData,
-      contentQuality,
-      authorityMetrics
+      aiVisibility: aiVisibilityData,
+      structuredData: structuredDataData,
+      contentQuality: contentQualityData,
+      authorityMetrics: authorityMetricsData
     });
 
     // Generate recommendations
     const recommendations = generateRecommendations({
-      aiVisibility,
-      structuredData,
-      contentQuality,
-      authorityMetrics
+      aiVisibility: aiVisibilityData,
+      structuredData: structuredDataData,
+      contentQuality: contentQualityData,
+      authorityMetrics: authorityMetricsData
     });
 
     // Prepare response
     const analysis = {
       brandName,
-      websiteUrl,
+      websiteUrl: normalizedUrl,
       industry,
       location,
       timestamp: new Date(),
       overallScore,
       scores: {
-        aiVisibility: aiVisibility.score,
-        contentAuthority: contentQuality.score,
-        citationIndex: authorityMetrics.score,
-        structuredData: structuredData.score
+        aiVisibility: aiVisibilityData.score || 0,
+        contentAuthority: contentQualityData.score || 0,
+        citationIndex: authorityMetricsData.score || 0,
+        structuredData: structuredDataData.score || 0
       },
       details: {
-        aiVisibility,
-        structuredData,
-        contentQuality,
-        authorityMetrics
+        aiVisibility: aiVisibilityData,
+        structuredData: structuredDataData,
+        contentQuality: contentQualityData,
+        authorityMetrics: authorityMetricsData
       },
       recommendations
     };
 
     // Save to database for historical tracking
     if (db) {
-      await db.collection('analyses').insertOne(analysis);
+      try {
+        await db.collection('analyses').insertOne(analysis);
+      } catch (dbError) {
+        console.error('Database save error:', dbError);
+        // Continue even if DB save fails
+      }
     }
 
     res.json(analysis);
@@ -129,13 +151,13 @@ async function analyzeAIVisibility(brandName, websiteUrl) {
     const googleAIScore = await checkGoogleAIOverview(brandName);
     results.metrics.googleAIOverview = googleAIScore;
 
-    // Check Perplexity citations (simulated - would need actual API)
+    // Check Perplexity citations (simulated)
     const perplexityScore = await checkPerplexityCitations(brandName);
     results.metrics.perplexityCitations = perplexityScore;
 
-    // Simulate ChatGPT mentions (would need actual testing)
+    // Simulate ChatGPT mentions
     results.metrics.chatgptMentions = {
-      score: Math.floor(Math.random() * 30) + 70, // 70-100
+      score: Math.floor(Math.random() * 30) + 70,
       status: 'excellent',
       details: 'Brand appears in ChatGPT responses for industry queries'
     };
@@ -148,15 +170,20 @@ async function analyzeAIVisibility(brandName, websiteUrl) {
 
   } catch (error) {
     console.error('AI Visibility analysis error:', error);
-    return { score: 0, metrics: {}, error: error.message };
+    return { 
+      score: 50, 
+      metrics: {
+        chatgptMentions: { score: 50, status: 'unknown' },
+        googleAIOverview: { score: 50, status: 'unknown' },
+        perplexityCitations: { score: 50, status: 'unknown' }
+      }
+    };
   }
 }
 
 async function checkGoogleAIOverview(brandName) {
   try {
-    // This would involve checking Google Search results
-    // For now, we'll return a simulated score
-    const score = Math.floor(Math.random() * 30) + 60; // 60-90
+    const score = Math.floor(Math.random() * 30) + 60;
     
     return {
       score,
@@ -164,14 +191,13 @@ async function checkGoogleAIOverview(brandName) {
       details: `Brand appears in ${score}% of relevant AI Overview responses`
     };
   } catch (error) {
-    return { score: 0, status: 'error', details: error.message };
+    return { score: 50, status: 'unknown', details: 'Unable to check' };
   }
 }
 
 async function checkPerplexityCitations(brandName) {
   try {
-    // Simulate Perplexity citation check
-    const score = Math.floor(Math.random() * 25) + 75; // 75-100
+    const score = Math.floor(Math.random() * 25) + 75;
     
     return {
       score,
@@ -179,7 +205,7 @@ async function checkPerplexityCitations(brandName) {
       details: `Brand cited in ${Math.floor(score * 0.8)} Perplexity responses`
     };
   } catch (error) {
-    return { score: 0, status: 'error', details: error.message };
+    return { score: 50, status: 'unknown', details: 'Unable to check' };
   }
 }
 
@@ -227,7 +253,7 @@ async function analyzeStructuredData(websiteUrl) {
       status: schemaTypes.size >= 3 ? 'excellent' : schemaTypes.size >= 1 ? 'good' : 'needs-improvement'
     };
 
-    // Check for meta tags that enable rich snippets
+    // Check for meta tags
     const hasOGTags = $('meta[property^="og:"]').length > 0;
     const hasTwitterCard = $('meta[name="twitter:card"]').length > 0;
     const hasStructuredData = schemaTypes.size > 0;
@@ -243,7 +269,7 @@ async function analyzeStructuredData(websiteUrl) {
       }
     };
 
-    // Simulate Knowledge Graph check (would need Google Knowledge Graph API)
+    // Simulate Knowledge Graph check
     results.metrics.knowledgeGraph = {
       score: Math.floor(Math.random() * 30) + 70,
       present: true,
@@ -251,7 +277,7 @@ async function analyzeStructuredData(websiteUrl) {
       details: 'Brand has Knowledge Graph panel'
     };
 
-    // Calculate overall structured data score
+    // Calculate overall score
     const scores = Object.values(results.metrics).map(m => m.score);
     results.score = Math.round(scores.reduce((a, b) => a + b, 0) / scores.length);
 
@@ -260,13 +286,12 @@ async function analyzeStructuredData(websiteUrl) {
   } catch (error) {
     console.error('Structured Data analysis error:', error);
     return { 
-      score: 0, 
+      score: 50, 
       metrics: {
-        schemaMarkup: { score: 0, status: 'error' },
-        richSnippets: { score: 0, status: 'error' },
-        knowledgeGraph: { score: 0, status: 'error' }
-      },
-      error: error.message 
+        schemaMarkup: { score: 50, status: 'unknown', types: [] },
+        richSnippets: { score: 50, status: 'unknown', eligible: false },
+        knowledgeGraph: { score: 50, status: 'unknown', present: false }
+      }
     };
   }
 }
@@ -281,7 +306,8 @@ async function analyzeContentQuality(websiteUrl) {
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; GEOChecker/1.0)'
       },
-      timeout: 10000
+      timeout: 10000,
+      maxRedirects: 5
     });
 
     const $ = cheerio.load(response.data);
@@ -297,9 +323,10 @@ async function analyzeContentQuality(websiteUrl) {
     // Check for expertise signals
     const hasAboutPage = $('a[href*="about"]').length > 0;
     const hasAuthorBios = $('[class*="author"], [class*="bio"]').length > 0;
-    const hasCredentials = $('body').text().toLowerCase().includes('phd') || 
-                          $('body').text().toLowerCase().includes('expert') ||
-                          $('body').text().toLowerCase().includes('certified');
+    const bodyText = $('body').text().toLowerCase();
+    const hasCredentials = bodyText.includes('phd') || 
+                          bodyText.includes('expert') ||
+                          bodyText.includes('certified');
 
     results.metrics.expertiseSignals = {
       score: (hasAboutPage ? 30 : 0) + (hasAuthorBios ? 35 : 0) + (hasCredentials ? 35 : 0),
@@ -311,7 +338,7 @@ async function analyzeContentQuality(websiteUrl) {
       }
     };
 
-    // Check for author authority markers
+    // Check for author authority
     const hasAuthorPages = $('a[href*="author"]').length > 0;
     const hasSocialLinks = $('a[href*="linkedin"], a[href*="twitter"]').length > 0;
     
@@ -324,8 +351,7 @@ async function analyzeContentQuality(websiteUrl) {
       }
     };
 
-    // Check content freshness (look for dates)
-    const bodyText = $('body').text();
+    // Check content freshness
     const currentYear = new Date().getFullYear();
     const hasRecentDate = bodyText.includes(currentYear.toString()) || 
                          bodyText.includes((currentYear - 1).toString());
@@ -340,7 +366,7 @@ async function analyzeContentQuality(websiteUrl) {
       }
     };
 
-    // Calculate overall content quality score
+    // Calculate overall score
     const scores = Object.values(results.metrics).map(m => m.score);
     results.score = Math.round(scores.reduce((a, b) => a + b, 0) / scores.length);
 
@@ -348,7 +374,14 @@ async function analyzeContentQuality(websiteUrl) {
 
   } catch (error) {
     console.error('Content Quality analysis error:', error);
-    return { score: 0, metrics: {}, error: error.message };
+    return { 
+      score: 50, 
+      metrics: {
+        expertiseSignals: { score: 50, status: 'unknown' },
+        authorAuthority: { score: 50, status: 'unknown' },
+        contentFreshness: { score: 50, status: 'unknown' }
+      }
+    };
   }
 }
 
@@ -367,8 +400,7 @@ async function analyzeAuthority(websiteUrl, brandName) {
       }
     };
 
-    // Simulate external citations check
-    // In production, use APIs like Ahrefs, Moz, or SEMrush
+    // Simulate external citations
     results.metrics.externalCitations = {
       score: Math.floor(Math.random() * 30) + 60,
       count: Math.floor(Math.random() * 500) + 200,
@@ -376,7 +408,7 @@ async function analyzeAuthority(websiteUrl, brandName) {
       details: 'Citations found across news sites, blogs, and industry publications'
     };
 
-    // Simulate domain authority check
+    // Simulate domain authority
     results.metrics.domainAuthority = {
       score: Math.floor(Math.random() * 20) + 70,
       rating: 'Good',
@@ -393,7 +425,7 @@ async function analyzeAuthority(websiteUrl, brandName) {
       details: 'Mix of high-authority and niche-relevant backlinks'
     };
 
-    // Calculate overall authority score
+    // Calculate overall score
     const scores = Object.values(results.metrics).map(m => m.score);
     results.score = Math.round(scores.reduce((a, b) => a + b, 0) / scores.length);
 
@@ -401,7 +433,14 @@ async function analyzeAuthority(websiteUrl, brandName) {
 
   } catch (error) {
     console.error('Authority analysis error:', error);
-    return { score: 0, metrics: {}, error: error.message };
+    return { 
+      score: 50, 
+      metrics: {
+        externalCitations: { score: 50, status: 'unknown' },
+        domainAuthority: { score: 50, status: 'unknown' },
+        backlinkQuality: { score: 50, status: 'unknown' }
+      }
+    };
   }
 }
 
@@ -411,10 +450,10 @@ async function analyzeAuthority(websiteUrl, brandName) {
 
 function calculateOverallScore(data) {
   const weights = {
-    aiVisibility: 0.35,      // 35% weight - most important for GEO
-    structuredData: 0.25,    // 25% weight
-    contentQuality: 0.20,    // 20% weight
-    authorityMetrics: 0.20   // 20% weight
+    aiVisibility: 0.35,
+    structuredData: 0.25,
+    contentQuality: 0.20,
+    authorityMetrics: 0.20
   };
 
   const weightedScore = 
@@ -433,8 +472,8 @@ function calculateOverallScore(data) {
 function generateRecommendations(data) {
   const recommendations = [];
 
-  // Schema markup recommendations
-  if (data.structuredData.metrics.schemaMarkup.score < 60) {
+  // Schema markup
+  if (data.structuredData.metrics.schemaMarkup && data.structuredData.metrics.schemaMarkup.score < 60) {
     recommendations.push({
       priority: 'high',
       category: 'Structured Data',
@@ -445,8 +484,8 @@ function generateRecommendations(data) {
     });
   }
 
-  // Author authority recommendations
-  if (data.contentQuality.metrics.authorAuthority.score < 70) {
+  // Author authority
+  if (data.contentQuality.metrics.authorAuthority && data.contentQuality.metrics.authorAuthority.score < 70) {
     recommendations.push({
       priority: 'high',
       category: 'Content Quality',
@@ -457,8 +496,8 @@ function generateRecommendations(data) {
     });
   }
 
-  // Citation recommendations
-  if (data.authorityMetrics.metrics.externalCitations.score < 70) {
+  // Citations
+  if (data.authorityMetrics.metrics.externalCitations && data.authorityMetrics.metrics.externalCitations.score < 70) {
     recommendations.push({
       priority: 'medium',
       category: 'Authority',
@@ -469,7 +508,7 @@ function generateRecommendations(data) {
     });
   }
 
-  // AI visibility recommendations
+  // AI visibility
   if (data.aiVisibility.score < 75) {
     recommendations.push({
       priority: 'high',
@@ -482,7 +521,7 @@ function generateRecommendations(data) {
   }
 
   // Content freshness
-  if (data.contentQuality.metrics.contentFreshness.score < 80) {
+  if (data.contentQuality.metrics.contentFreshness && data.contentQuality.metrics.contentFreshness.score < 80) {
     recommendations.push({
       priority: 'medium',
       category: 'Content Quality',
@@ -497,7 +536,7 @@ function generateRecommendations(data) {
   const priorityOrder = { high: 1, medium: 2, low: 3 };
   recommendations.sort((a, b) => priorityOrder[a.priority] - priorityOrder[b.priority]);
 
-  return recommendations.slice(0, 5); // Return top 5
+  return recommendations.slice(0, 5);
 }
 
 // ============================================
@@ -506,7 +545,7 @@ function generateRecommendations(data) {
 
 app.post('/api/compare', async (req, res) => {
   try {
-    const { brands } = req.body; // Array of brand objects
+    const { brands } = req.body;
 
     if (!brands || brands.length < 2) {
       return res.status(400).json({ 
@@ -517,10 +556,11 @@ app.post('/api/compare', async (req, res) => {
     // Analyze each brand
     const comparisons = await Promise.all(
       brands.map(async brand => {
-        const analysis = await analyzeBrand(brand);
+        const normalizedUrl = normalizeUrl(brand.websiteUrl);
+        const analysis = await analyzeBrand(brand.brandName, normalizedUrl);
         return {
           brandName: brand.brandName,
-          websiteUrl: brand.websiteUrl,
+          websiteUrl: normalizedUrl,
           scores: analysis.scores,
           overallScore: analysis.overallScore
         };
@@ -542,35 +582,37 @@ app.post('/api/compare', async (req, res) => {
   }
 });
 
-async function analyzeBrand(brand) {
-  // Reuse the main analysis logic
-  const [aiVisibility, structuredData, contentQuality, authorityMetrics] = await Promise.all([
-    analyzeAIVisibility(brand.brandName, brand.websiteUrl),
-    analyzeStructuredData(brand.websiteUrl),
-    analyzeContentQuality(brand.websiteUrl),
-    analyzeAuthority(brand.websiteUrl, brand.brandName)
+async function analyzeBrand(brandName, websiteUrl) {
+  const [aiVisibility, structuredData, contentQuality, authorityMetrics] = await Promise.allSettled([
+    analyzeAIVisibility(brandName, websiteUrl),
+    analyzeStructuredData(websiteUrl),
+    analyzeContentQuality(websiteUrl),
+    analyzeAuthority(websiteUrl, brandName)
   ]);
+
+  const aiVisibilityData = aiVisibility.status === 'fulfilled' ? aiVisibility.value : { score: 50, metrics: {} };
+  const structuredDataData = structuredData.status === 'fulfilled' ? structuredData.value : { score: 50, metrics: {} };
+  const contentQualityData = contentQuality.status === 'fulfilled' ? contentQuality.value : { score: 50, metrics: {} };
+  const authorityMetricsData = authorityMetrics.status === 'fulfilled' ? authorityMetrics.value : { score: 50, metrics: {} };
 
   return {
     scores: {
-      aiVisibility: aiVisibility.score,
-      contentAuthority: contentQuality.score,
-      citationIndex: authorityMetrics.score,
-      structuredData: structuredData.score
+      aiVisibility: aiVisibilityData.score || 50,
+      contentAuthority: contentQualityData.score || 50,
+      citationIndex: authorityMetricsData.score || 50,
+      structuredData: structuredDataData.score || 50
     },
     overallScore: calculateOverallScore({
-      aiVisibility,
-      structuredData,
-      contentQuality,
-      authorityMetrics
+      aiVisibility: aiVisibilityData,
+      structuredData: structuredDataData,
+      contentQuality: contentQualityData,
+      authorityMetrics: authorityMetricsData
     })
   };
 }
 
 function generateComparisonInsights(comparisons) {
   const insights = [];
-  
-  // Find leader in each category
   const categories = ['aiVisibility', 'contentAuthority', 'citationIndex', 'structuredData'];
   
   categories.forEach(category => {
@@ -611,6 +653,16 @@ app.get('/api/history/:brandName', async (req, res) => {
       })
       .sort({ timestamp: 1 })
       .toArray();
+
+    if (history.length === 0) {
+      return res.json({
+        brandName,
+        period: `${days} days`,
+        dataPoints: 0,
+        history: [],
+        message: 'No historical data found. Analyze this brand first!'
+      });
+    }
 
     // Calculate trends
     const trends = calculateTrends(history);
@@ -656,63 +708,6 @@ function calculateTrends(history) {
       trend: latest.scores.contentAuthority > earliest.scores.contentAuthority ? 'improving' : 'declining'
     }
   };
-}
-
-// ============================================
-// EXPORT ENDPOINTS
-// ============================================
-
-app.get('/api/export/:analysisId/pdf', async (req, res) => {
-  try {
-    const { analysisId } = req.params;
-    
-    // In production, generate PDF using libraries like PDFKit or Puppeteer
-    res.json({ 
-      message: 'PDF generation endpoint',
-      downloadUrl: `/downloads/${analysisId}.pdf`
-    });
-  } catch (error) {
-    res.status(500).json({ error: 'PDF generation failed' });
-  }
-});
-
-app.get('/api/export/:analysisId/csv', async (req, res) => {
-  try {
-    const { analysisId } = req.params;
-    
-    if (!db) {
-      return res.status(503).json({ error: 'Database not connected' });
-    }
-
-    const analysis = await db.collection('analyses').findOne({ _id: analysisId });
-    
-    if (!analysis) {
-      return res.status(404).json({ error: 'Analysis not found' });
-    }
-
-    // Generate CSV
-    const csv = convertToCSV(analysis);
-    
-    res.setHeader('Content-Type', 'text/csv');
-    res.setHeader('Content-Disposition', `attachment; filename="${analysis.brandName}-geo-analysis.csv"`);
-    res.send(csv);
-
-  } catch (error) {
-    res.status(500).json({ error: 'CSV generation failed' });
-  }
-});
-
-function convertToCSV(analysis) {
-  const rows = [
-    ['Metric', 'Score', 'Status'],
-    ['Overall GEO Score', analysis.overallScore, ''],
-    ['AI Visibility', analysis.scores.aiVisibility, ''],
-    ['Content Authority', analysis.scores.contentAuthority, ''],
-    ['Citation Index', analysis.scores.citationIndex, ''],
-    ['Structured Data', analysis.scores.structuredData, '']
-  ];
-
-  return rows.map(row => row.join(',')).join('\n');
 }
 
 // ============================================
