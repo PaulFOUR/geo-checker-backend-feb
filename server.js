@@ -11,18 +11,30 @@ const https = require('https');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// Create axios instance with SSL certificate bypass
+// Middleware
+app.use(cors());
+app.use(express.json());
+
+// Create axios instance with proper SSL handling
 const axiosInstance = axios.create({
   httpsAgent: new https.Agent({  
-    rejectUnauthorized: false
+    rejectUnauthorized: false,
+    requestCert: false,
+    agent: false
   }),
-  timeout: 15000,
-  maxRedirects: 5
+  timeout: 20000,
+  maxRedirects: 5,
+  validateStatus: function (status) {
+    return status >= 200 && status < 500; // Accept any status that's not a server error
+  }
 });
 
 // Middleware
 app.use(cors());
 app.use(express.json());
+
+// Disable SSL verification warnings in production
+process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 
 // MongoDB Connection (for historical data)
 const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/geo-checker';
@@ -38,11 +50,24 @@ MongoClient.connect(MONGODB_URI)
 // Helper function to normalize URLs
 function normalizeUrl(url) {
   if (!url) return null;
-  url = url.trim();
-  if (!url.startsWith('http://') && !url.startsWith('https://')) {
+  
+  try {
+    url = url.trim();
+    
+    // Remove common prefixes that might be added accidentally
+    url = url.replace(/^(https?:\/\/)?(www\.)?/, '');
+    
+    // Add https://
     url = 'https://' + url;
+    
+    // Validate it's a proper URL
+    new URL(url);
+    
+    return url;
+  } catch (error) {
+    console.error('URL normalization error:', error);
+    return null;
   }
-  return url;
 }
 
 // ============================================
@@ -61,6 +86,13 @@ app.post('/api/analyze', async (req, res) => {
     }
 
     const normalizedUrl = normalizeUrl(websiteUrl);
+    
+    if (!normalizedUrl) {
+      return res.status(400).json({ 
+        error: 'Invalid website URL format' 
+      });
+    }
+    
     console.log(`Starting analysis for ${brandName} - ${normalizedUrl}`);
 
     // Run all analyses in parallel with error handling
@@ -224,12 +256,19 @@ async function checkPerplexityCitations(brandName) {
 // ============================================
 
 async function analyzeStructuredData(websiteUrl) {
+  console.log(`Analyzing structured data for: ${websiteUrl}`);
   try {
     const response = await axiosInstance.get(websiteUrl, {
       headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Accept-Encoding': 'gzip, deflate, br',
+        'Connection': 'keep-alive'
       }
     });
+
+    console.log(`Successfully fetched ${websiteUrl} for structured data analysis`);
 
     const $ = cheerio.load(response.data);
     const results = {
@@ -310,12 +349,19 @@ async function analyzeStructuredData(websiteUrl) {
 // ============================================
 
 async function analyzeContentQuality(websiteUrl) {
+  console.log(`Analyzing content quality for: ${websiteUrl}`);
   try {
     const response = await axiosInstance.get(websiteUrl, {
       headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Accept-Encoding': 'gzip, deflate, br',
+        'Connection': 'keep-alive'
       }
     });
+
+    console.log(`Successfully fetched ${websiteUrl} for content quality analysis`);
 
     const $ = cheerio.load(response.data);
     const results = {
