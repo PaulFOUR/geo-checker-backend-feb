@@ -6,9 +6,19 @@ const cors = require('cors');
 const axios = require('axios');
 const cheerio = require('cheerio');
 const { MongoClient } = require('mongodb');
+const https = require('https');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+
+// Create axios instance with SSL certificate bypass
+const axiosInstance = axios.create({
+  httpsAgent: new https.Agent({  
+    rejectUnauthorized: false
+  }),
+  timeout: 15000,
+  maxRedirects: 5
+});
 
 // Middleware
 app.use(cors());
@@ -215,11 +225,10 @@ async function checkPerplexityCitations(brandName) {
 
 async function analyzeStructuredData(websiteUrl) {
   try {
-    const response = await axios.get(websiteUrl, {
+    const response = await axiosInstance.get(websiteUrl, {
       headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; GEOChecker/1.0)'
-      },
-      timeout: 10000
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+      }
     });
 
     const $ = cheerio.load(response.data);
@@ -302,12 +311,10 @@ async function analyzeStructuredData(websiteUrl) {
 
 async function analyzeContentQuality(websiteUrl) {
   try {
-    const response = await axios.get(websiteUrl, {
+    const response = await axiosInstance.get(websiteUrl, {
       headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; GEOChecker/1.0)'
-      },
-      timeout: 10000,
-      maxRedirects: 5
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+      }
     });
 
     const $ = cheerio.load(response.data);
